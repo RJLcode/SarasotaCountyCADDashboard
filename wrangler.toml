@@ -1,6 +1,6 @@
 # Cloudflare Worker config for the dashboard proxy/geocoder (see worker.js).
 # Deploy: npx wrangler deploy
-# Secret: npx wrangler secret put GOOGLE_KEY
+# No secrets needed.
 name = "sarasota-cad-proxy"
 main = "worker.js"
 compatibility_date = "2026-09-01"
@@ -14,5 +14,5 @@ binding = "GEOCACHE"
 id = "06bc1774b0084afb893874e244e61829"
 
 [vars]
-# Only the published dashboard may use ?geocode (protects the Google key's quota)
+# Only the published dashboard may use the worker from a browser
 ALLOWED_ORIGINS = "https://rjlcode.github.io"
