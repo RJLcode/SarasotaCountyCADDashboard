@@ -12,8 +12,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Sarasota County CAD Feed</title>
 <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@300;400;500;600;700&family=Barlow+Condensed:wght@400;600;700&family=Share+Tech+Mono&family=Inter:wght@300;400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" integrity="sha512-h9FcoyWjHcOcmEVkxOfTLnmZFWIH0iZhZT1H2TbOq55xssQGEJHEaIm+PgoUaZbRvQTNTluNOEfb1ZRy6D3BOw==" crossorigin="anonymous"/>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" integrity="sha512-puJW3E/qXDqYp9IfhAI54BJEaWIfloJ7JWs7OeD5i6ruC9JZL1gERT1wjtwXFlh7CjE7ZJ+/vcRZRkIYIb6p4g==" crossorigin="anonymous"></script>
 <style>
   :root {
     --bg:      #07111e;
@@ -243,6 +243,8 @@
   #map { height: 320px; width: 100%; background: #020810; z-index: 1; }
 
   .leaflet-tile-pane { filter: brightness(0.7) saturate(0.5) hue-rotate(190deg); }
+  .leaflet-container .leaflet-control-attribution { background: rgba(7,17,30,0.85); color: #9fb6cc; font-size: 11px; padding: 2px 7px; }
+  .leaflet-container .leaflet-control-attribution a { color: #9fd4ff; }
   .leaflet-control-zoom { border: 1px solid var(--border2) !important; border-radius: 0 !important; }
   .leaflet-control-zoom a { background: #0a1828 !important; color: var(--accent) !important; border-color: var(--border2) !important; border-radius: 0 !important; }
   .leaflet-popup-content-wrapper { background: rgba(10,25,45,0.98) !important; border: 1px solid var(--border2) !important; border-radius: 0 !important; color: var(--text) !important; box-shadow: 0 4px 30px rgba(0,0,0,0.6) !important; }
@@ -497,7 +499,7 @@
     animation: fadein 0.3s ease; cursor: pointer; position: relative;
   }
 
-  @keyframes fadein { from { opacity:0; transform:translateX(-6px); } to { opacity:1; transform:none; } }
+  @keyframes fadein { from { transform:translateX(-6px); } to { transform:none; } }  /* no opacity: a stalled fade left cards dim */
 
   .inc-card:active { background: rgba(0,212,255,0.03); }
   .inc-card.is-today { border-left-color: var(--red); background: rgba(255,58,58,0.04); }
@@ -725,7 +727,8 @@
       <div id="last-updated"></div>
       <div class="source-note">SRC: <a href="https://dispatchreporting.scgov.net" target="_blank">dispatchreporting.scgov.net</a>
         // <a href="https://trafficincidents.flhsmv.gov/SmartWebClient/CadView.aspx" target="_blank">FHP Traffic Incidents</a>
-        // <a href="https://web.pulsepoint.org/?agencies=16072" target="_blank">PulsePoint</a></div>
+        // <a href="https://web.pulsepoint.org/?agencies=16072" target="_blank">PulsePoint</a>
+        // Locations: <a href="https://ags3.scgov.net/agsfed/rest/services/Locators" target="_blank">Sarasota County GIS</a>, <a href="https://geocoding.geo.census.gov/" target="_blank">US Census</a></div>
       <div class="version-note" id="version-note"></div>
       <div class="copyright-note">© 2026 RJLcode. All Rights Reserved. <a href="https://github.com/RJLcode/SarasotaCountyCADDashboard/blob/main/LICENSE" target="_blank" rel="noopener">License</a></div>
     </div>
@@ -760,8 +763,8 @@
 
 <script>
   // Bump both when publishing a new release; shown in the footer so a wall display's build is easy to check
-  var APP_VERSION  = "2.1.5";
-  var APP_RELEASED = "2026-10-11";
+  var APP_VERSION  = "2.2.0";
+  var APP_RELEASED = "2026-12-22";
 
   var WORKER_URL = "https://sarasota-cad-proxy.yanks126.workers.dev";
 
@@ -781,8 +784,19 @@
   function prefSet(k, v) { try { localStorage.setItem("sccad_" + k, v); } catch(e) {} }
 
   // ===== Clock + feed health =====
-  var lastSuccess = 0;     // epoch ms of last successful sync
-  var lastAttemptFailed = false;
+  // Each feed is tracked on its own: one feed working must not hide that the other has stopped.
+  var FEEDS = {
+    cad: {label: "County dispatch", items: [], ok: 0, error: ""},   // items = last good data, ok = epoch ms it arrived
+    fhp: {label: "FHP traffic",     items: [], ok: 0, error: ""}
+  };
+  var lastAttempt = 0;
+
+  // "" (fresh) | "stale" | "offline" | "pending" (first load still running)
+  function feedState(f) {
+    if (!f.ok) return f.error ? "offline" : "pending";
+    var ms = Date.now() - f.ok;
+    return ms >= OFFLINE_MS ? "offline" : (ms >= STALE_MS ? "stale" : "");
+  }
 
   function fmtAge(ms) {
     var s = Math.floor(ms / 1000);
@@ -799,27 +813,33 @@
     var pill = document.getElementById("live-pill");
     var text = document.getElementById("live-text");
     var age  = document.getElementById("data-age");
-    if (!lastSuccess) {
-      var failed = lastAttemptFailed;
-      pill.className = "live-pill" + (failed ? " offline" : "");
-      text.textContent = failed ? "OFFLINE" : "CONNECTING";
-      age.className = failed ? "offline" : "";
-      age.textContent = failed ? "NO DATA" : "SYNCING";
-      return;
-    }
-    var ms = Date.now() - lastSuccess;
-    var state = ms >= OFFLINE_MS ? "offline" : (ms >= STALE_MS ? "stale" : "");
-    pill.className = "live-pill" + (state ? " " + state : "");
-    text.textContent = state === "offline" ? "OFFLINE" : (state === "stale" ? "STALE" : "LIVE");
-    age.className = state;
-    age.textContent = "Updated " + fmtAge(ms);
+    var cad = feedState(FEEDS.cad), fhp = feedState(FEEDS.fhp);
+    var cls, label;
+    if (cad === "pending" || (fhp === "pending" && !cad))  { cls = "";        label = "CONNECTING"; }
+    else if (cad === "offline" && fhp === "offline")       { cls = "offline"; label = "OFFLINE"; }
+    else if (cad === "offline")                            { cls = "offline"; label = "NO COUNTY DATA"; }
+    else if (fhp === "offline")                            { cls = "stale";   label = "NO FHP DATA"; }
+    else if (cad || fhp)                                   { cls = "stale";   label = "STALE"; }
+    else                                                   { cls = "";        label = "LIVE"; }
+    pill.className = "live-pill" + (cls ? " " + cls : "");
+    text.textContent = label;
+
+    // The age is the oldest feed's, so it can't look fresher than the data on screen
+    var oldest = FEEDS.fhp.ok && FEEDS.fhp.ok < FEEDS.cad.ok ? FEEDS.fhp : FEEDS.cad;
+    age.className = cls;
+    age.textContent = label === "CONNECTING" ? "SYNCING" : !oldest.ok ? "NO DATA" : "Updated " + fmtAge(Date.now() - oldest.ok);
   }
   setInterval(tick, 1000); tick();
 
   // ===== Map =====
   var SC_LAT = 27.10, SC_LNG = -82.25;
-  var map = L.map("map", {center:[SC_LAT, SC_LNG], zoom:10, zoomControl:true, attributionControl:false});
-  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom:18}).addTo(map);
+  var map = L.map("map", {center:[SC_LAT, SC_LNG], zoom:10, zoomControl:true});
+  map.attributionControl.setPrefix(false);
+  // OpenStreetMap's license requires this credit to stay visible on the map
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 18,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'
+  }).addTo(map);
 
   function makeIcon(bg, glow, emoji) {
     var html = [
@@ -872,8 +892,7 @@
   var selectedId = null;   // highlighted card, survives refreshes
   var fitPending = true;   // re-fit the map on first load and on filter changes, not on background refreshes
   var renderSeq = 0;       // guards against overlapping async map renders
-  var firstSeen = {};      // _id -> epoch ms first seen (0 = present on initial load)
-  var initialLoadDone = false;
+  var firstSeen = {};      // _id -> epoch ms first seen (0 = present when its feed first loaded)
 
   // Stable, DOM-safe incident id from its source + case number, so it survives refreshes
   function makeId(prefix, s) {
@@ -1093,7 +1112,7 @@
     return out;
   }
 
-  // ===== Geocoding (via the worker, which holds the Google key and caches results) =====
+  // ===== Geocoding (via the worker, which asks the county GIS and US Census services and caches results) =====
   var SC_BOUNDS = {
     minLat: 26.50, maxLat: 27.90,
     minLng: -82.90, maxLng: -81.60
@@ -1155,7 +1174,8 @@
   }
 
   // Query -> {lat,lng} | null. Successful lookups persist in this browser; misses only for this session.
-  var GEO_STORE_KEY = "geocache_v1";
+  var GEO_STORE_KEY = "geocache_v2";
+  try { localStorage.removeItem("sccad_geocache_v1"); } catch(e) {}   // older lookups came from Google
   var geocodeCache = {};
   var geoStored = {};
   try { geoStored = JSON.parse(prefGet(GEO_STORE_KEY, "{}")) || {}; } catch(e) { geoStored = {}; }
@@ -1191,7 +1211,7 @@
       .then(function(d) {
         geoError = null;
         var result = (d && typeof d.lat === "number" && inRegion(d.lat, d.lng)) ? {lat: d.lat, lng: d.lng} : null;
-        rememberGeo(q, result);
+        if (!(d && d.retry)) rememberGeo(q, result);   // a busy backup service isn't a final answer; ask again next refresh
         return result;
       })
       .catch(function(err) { geoError = err.message; return null; })
@@ -1200,7 +1220,7 @@
   }
 
   async function geocode(address, cityHint) {
-    // I-75 mile markers come from the local table (Google can't geocode mileposts precisely)
+    // I-75 mile markers come from the local table (address services can't place mileposts precisely)
     var mp = checkI75MM(address);
     if (mp !== null) return i75Position(mp);
     var q = address.trim().replace(/\s*\/\s*/g, " & ") + ", " + (cityHint || "Sarasota") + ", FL";
@@ -1277,7 +1297,9 @@
     updateMapFlags(incidents);
 
     // Failed lookups aren't cached, so this clears by itself once the geocoder recovers
-    if (geoError) {
+    if (feedProblem()) {
+      // A feed outage matters more than a missing marker; leave its message up
+    } else if (geoError) {
       setStatus("Address lookup unavailable (" + geoError + ") -- county incidents can't be placed on the map", "warn");
     } else if (/^Address lookup unavailable/.test(document.getElementById("status-bar").textContent)) {
       setStatus("", "");
@@ -1371,7 +1393,10 @@
   function renderList(incidents) {
     var el = document.getElementById("incident-list");
     if (!incidents.length) {
-      var msg = currentAgency !== "all"
+      // Nothing to show because a feed never loaded is not the same as nothing happening
+      var msg = missingFeed()
+        ? missingFeed().label.toUpperCase() + " FEED UNAVAILABLE"
+        : currentAgency !== "all"
         ? "NO " + getAgencyLabel(currentAgency) + " INCIDENTS IN CURRENT FEED"
         : "NO INCIDENTS IN FEED";
       el.innerHTML = "<div class=\"state-screen\"><span style=\"font-size:28px\">&#x1F4E1;</span><span>" + msg + "</span></div>";
@@ -1458,9 +1483,19 @@
     return out;
   }
 
+  // The feed the current view depends on, if it has never loaded; counts would be misleading without it
+  function missingFeed() {
+    var f = currentAgency === "fhp" ? FEEDS.fhp : FEEDS.cad;
+    return f.ok ? null : f;
+  }
+
   // Stats follow the agency filter (not the type tabs, which would zero out the other counters)
   function updateStats() {
     var list = getAgencyFiltered();
+    if (missingFeed()) {
+      ["s-today", "s-fire", "s-traffic", "s-total"].forEach(function(id) { document.getElementById(id).textContent = "--"; });
+      return;
+    }
     document.getElementById("s-today").textContent   = list.filter(function(i) { return i.isToday; }).length;
     document.getElementById("s-fire").textContent    = list.filter(function(i) { return i.cat === "fire"; }).length;
     document.getElementById("s-traffic").textContent = list.filter(function(i) { return i.cat === "traffic"; }).length;
@@ -1591,51 +1626,105 @@
   // ===== Feed loading =====
   var loadInFlight = false;
 
+  // Gives up after 20 s so a hung connection counts as a failure instead of blocking every later refresh
   async function fetchText(url) {
-    var res = await fetch(url);
-    if (!res.ok) throw new Error("HTTP " + res.status);
-    return res.text();
+    var ctl = new AbortController();
+    var timer = setTimeout(function() { ctl.abort(); }, 20000);
+    try {
+      var res = await fetch(url, {signal: ctl.signal});
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return await res.text();
+    } catch(e) {
+      throw ctl.signal.aborted ? new Error("timed out") : e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // The county log always covers the past day or more, so an empty one means the page changed, not that nothing happened
+  function readCounty(html) {
+    var items = parseDispatchHTML(html);
+    if (!items.length) throw new Error("no incidents could be read");
+    return items;
+  }
+
+  // No Sarasota incidents is normal here, but the feed itself has to be intact
+  function readFhp(xml) {
+    if (!/<channel[\s>]/i.test(xml) || !/<\/rss>/i.test(xml)) throw new Error("feed could not be read");
+    return parseFhpRss(xml);
+  }
+
+  // "" when both feeds are fine, otherwise what's wrong and how old the data on screen is
+  function feedProblem() {
+    return Object.keys(FEEDS).map(function(k) {
+      var f = FEEDS[k];
+      if (!f.error) return "";
+      var missing = k === "cad" ? "fire and rescue calls are missing" : "FHP crashes are missing";
+      return f.label + " not updating (" + f.error + ") -- " + (f.ok ? "showing data from " + fmtAge(Date.now() - f.ok) : missing);
+    }).filter(Boolean).join(" // ");
+  }
+
+  async function loadFeed(key, url, read) {
+    var f = FEEDS[key];
+    try {
+      var items = read(await fetchText(url));
+      var first = !f.ok;
+      f.items = items; f.ok = Date.now(); f.error = "";
+      return first;
+    } catch(err) {
+      console.error(f.label, err);
+      f.error = err.message || "error";   // f.items keeps the last good data
+      return false;
+    }
   }
 
   async function loadIncidents() {
     if (loadInFlight) return;
     loadInFlight = true;
+    lastAttempt = Date.now();
     var btn = document.getElementById("refresh-btn");
     btn.classList.add("spinning");
 
     try {
-      // Load both feeds in parallel; one failing shouldn't take down the other
-      var results = await Promise.allSettled([
-        fetchText(WORKER_URL).then(parseDispatchHTML),
-        fetchText(WORKER_URL + "?src=fhp").then(parseFhpRss)
+      var first = await Promise.all([
+        loadFeed("cad", WORKER_URL, readCounty),
+        loadFeed("fhp", WORKER_URL + "?src=fhp", readFhp)
       ]);
-      var cad = results[0], fhp = results[1];
-      if (cad.status === "rejected" && fhp.status === "rejected") throw cad.reason;
+      var firstLoad = {cad: first[0], fhp: first[1]};
+      var problem = feedProblem();
+      var statusCls = FEEDS.cad.error ? "error" : "warn";
 
-      var incidents = [].concat(
-        cad.status === "fulfilled" ? cad.value : [],
-        fhp.status === "fulfilled" ? fhp.value : []
-      );
+      if (!FEEDS.cad.ok && !FEEDS.fhp.ok) {
+        setStatus(problem, "error");
+        document.getElementById("incident-list").innerHTML =
+          "<div class=\"state-screen\"><span style=\"font-size:28px\">&#x26A0;</span><span>FEED OFFLINE -- TAP REFRESH</span></div>";
+        return;
+      }
+
+      var incidents = FEEDS.cad.items.concat(FEEDS.fhp.items);
 
       // Guarantee unique ids, carry coordinates over from the previous refresh, and spot new incidents
       var prev = {};
       allIncidents.forEach(function(i) { prev[i._id] = i; });
       var used = {};
       var now = Date.now();
+      var today = getTodayStr();
       var newCount = 0;
       incidents.forEach(function(inc) {
-        var base = inc._id, id = base, n = 1;
+        inc._base = inc._base || inc._id;   // kept data comes through here again; number duplicates from the original id
+        var base = inc._base, id = base, n = 1;
         while (used[id]) id = base + "-" + (++n);
         used[id] = true;
         inc._id = id;
+        inc.isToday = inc.date === today;   // kept data can outlast midnight
 
         var old = prev[id];
         if (old && inc._lat == null && old._lat != null) {
           inc._lat = old._lat; inc._lng = old._lng; inc._geo = old._geo;
         }
         if (firstSeen[id] === undefined) {
-          firstSeen[id] = initialLoadDone ? now : 0;
-          if (initialLoadDone) newCount++;
+          firstSeen[id] = firstLoad[inc.source] ? 0 : now;
+          if (!firstLoad[inc.source]) newCount++;
         }
       });
 
@@ -1645,38 +1734,20 @@
       allIncidents = incidents;
       applyFilters();
 
-      lastSuccess = Date.now();
-      lastAttemptFailed = false;
-
-      if (cad.status === "rejected") {
-        setStatus("County dispatch feed error: " + cad.reason.message + " -- showing FHP only", "warn");
-      } else if (fhp.status === "rejected") {
-        setStatus("FHP feed error: " + fhp.reason.message + " -- showing county dispatch only", "warn");
-      } else if (!incidents.length) {
-        setStatus("No incidents in current feed", "warn");
+      if (newCount) chime();
+      if (problem) {
+        setStatus(problem, statusCls);
       } else if (newCount) {
         setStatus(newCount + " new incident" + (newCount === 1 ? "" : "s"), "good", 8000);
-        chime();
-      } else if (!initialLoadDone) {
-        setStatus("Live -- Sarasota County 911 Dispatch + FHP (" + fhp.value.length + " traffic)", "good", 5000);
+      } else if (first[0] || first[1]) {
+        setStatus("Live -- Sarasota County 911 Dispatch + FHP (" + FEEDS.fhp.items.length + " traffic)", "good", 5000);
       } else if (document.getElementById("status-bar").className !== "good") {
         setStatus("", "");
       }
-      initialLoadDone = true;
 
-      document.getElementById("last-updated").textContent =
-        "// LAST SYNC: " + new Date().toLocaleTimeString("en-US", {hour:"2-digit", minute:"2-digit", second:"2-digit", hour12:false});
-
-    } catch(err) {
-      console.error(err);
-      lastAttemptFailed = true;
-      if (allIncidents.length) {
-        // Keep showing the last good data rather than blanking the screen
-        setStatus("Feed error: " + err.message + " -- showing data from " + fmtAge(Date.now() - lastSuccess), "error");
-      } else {
-        setStatus("Feed error: " + err.message, "error");
-        document.getElementById("incident-list").innerHTML =
-          "<div class=\"state-screen\"><span style=\"font-size:28px\">&#x26A0;</span><span>FEED OFFLINE -- TAP REFRESH</span></div>";
+      if (!problem) {
+        document.getElementById("last-updated").textContent =
+          "// LAST SYNC: " + new Date().toLocaleTimeString("en-US", {hour:"2-digit", minute:"2-digit", second:"2-digit", hour12:false});
       }
     } finally {
       loadInFlight = false;
@@ -1688,7 +1759,7 @@
   // Refresh on an interval, but not while the tab is hidden; catch up immediately when it becomes visible
   setInterval(function() { if (!document.hidden) loadIncidents(); }, REFRESH_MS);
   document.addEventListener("visibilitychange", function() {
-    if (!document.hidden && Date.now() - lastSuccess >= REFRESH_MS) loadIncidents();
+    if (!document.hidden && Date.now() - lastAttempt >= REFRESH_MS) loadIncidents();
   });
 
   // Older versions also had a PulsePoint-only view; it now opens as the split view
